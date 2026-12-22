@@ -140,8 +140,8 @@
           notch: { side: -1, w: 12, h: 21.5 },
           // Double hanging, maxed out: ~110 cm clear under each rail, 5.7 cm left above the upper rail to lift hangers off
           rails: [119.5, 231],
-          // No divider, so heavy-duty oval rails span the full ~118 cm
-          ovalRail: true,
+          // Lower body as two 61 cm boxes so it fits through the 66 cm door; rails span ~57 cm each
+          twoBoxes: true,
           sliding: true,
         },
         'wardrobe-right': {
@@ -153,8 +153,7 @@
           SECTIONS: 1,
           notch: { side: 1, w: 12, h: 21.5 },
           rails: [195],
-          // Undivided for long clothes, so a heavy-duty oval rail spans the full ~118 cm
-          ovalRail: true,
+          twoBoxes: true,
           // Shelf above the rail with 27 cm clear space on top; ~11 cm left above the hanger hooks to lift them off
           topShelf: 27,
           sliding: true,
@@ -355,8 +354,9 @@
         TILE_L = 240,
         TILE_W = 120;
       {
-        const c = await cachedCanvas('floor-1', () => {
-          const src = makeWoodCanvas(false, 2048, 1024, 512 / 50 / FLOOR_PX_PER_CM, HADAR_OAK);
+        const c = await cachedCanvas('floor-2', () => {
+          // 3x finer grain than the cabinet slabs: floor boards need tight, straighter grain to read as planks
+          const src = makeWoodCanvas(false, 2048, 1024, (3 * 512) / 50 / FLOOR_PX_PER_CM, HADAR_OAK);
           const c = document.createElement('canvas');
           c.width = TILE_L * FLOOR_PX_PER_CM;
           c.height = TILE_W * FLOOR_PX_PER_CM;
@@ -390,7 +390,8 @@
         // Rotated so planks run from the wall towards the room (perpendicular to the cabinet front)
         tex.center.set(0.5, 0.5);
         tex.rotation = Math.PI / 2;
-        tex.repeat.set(3000 / TILE_W, 3000 / TILE_L);
+        // With rotation, three.js rotates before scaling: repeat.x now applies along world z (plank length)
+        tex.repeat.set(3000 / TILE_L, 3000 / TILE_W);
         tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
         floor.material.map = tex;
         floor.material.bumpMap = tex;
@@ -452,6 +453,8 @@
       const metal = new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.35, metalness: 0.85 });
 
       // finish: 'e' = exterior smoked oak, 'i' = switchable interior finish
+      // Every board is registered so a cut list (for material costing) can be produced from what is visible
+      const boards = [];
       function box(w, h, d, x, y, z, vertical, parent = scene, finish = 'e') {
         const geo = new THREE.BoxGeometry(w, h, d);
         const origin = new THREE.Vector3(x, y, z);
@@ -461,8 +464,17 @@
         m.position.set(x, y, z);
         m.castShadow = m.receiveShadow = true;
         parent.add(m);
+        boards.push({ dims: [w, h, d], finish, mesh: m });
         return m;
       }
+      // Panel size = two largest dimensions; thickness = smallest. Hidden alternative layouts are excluded.
+      window.cutList = () =>
+        boards
+          .filter((b) => chainVisible(b.mesh))
+          .map((b) => {
+            const [t, width, length] = [...b.dims].sort((a, c) => a - c);
+            return { finish: b.finish, length: +length.toFixed(1), width: +width.toFixed(1), thickness: t };
+          });
 
       // Steel striker plate for tone grey, 'i' = interior corpus white back of a front
       function magnet(parent, x, y, z) {
@@ -576,22 +588,62 @@
 
       // xL..xR: horizontal extent (narrower than W for the part beside a plasterboard notch)
       // front: front edge of top/bottom/dividers; sideFront: front edge of the side panels
-      function carcass(y0, height, withPlinth, xL = -W / 2, xR = W / 2, front = CZ_FRONT, sideFront = front) {
-        const depth = sideFront - CZ_BACK,
-          zc = (sideFront + CZ_BACK) / 2;
+      // sideFront: front edge of the side panels, a number or [left, right] when they differ
+      // sideFinish: 'e' / 'i' or [left, right]; hidden inner sides of side-by-side boxes can be interior board
+      function carcass(
+        y0,
+        height,
+        withPlinth,
+        xL = -W / 2,
+        xR = W / 2,
+        front = CZ_FRONT,
+        sideFront = front,
+        sideFinish = 'e',
+      ) {
+        const [sfL, sfR] = Array.isArray(sideFront) ? sideFront : [sideFront, sideFront];
+        const [finL, finR] = Array.isArray(sideFinish) ? sideFinish : [sideFinish, sideFinish];
         const pd = front - CZ_BACK - BACK_T,
           pz = front - pd / 2;
         const bottomY = y0 + (withPlinth ? PLINTH : 0);
         const innerW = xR - xL - 2 * T,
           cx = (xL + xR) / 2;
         // Each board has a single finish: outer shell is oak, the back (only seen from inside) takes the interior finish
-        box(T, height, depth, xL + T / 2, y0 + height / 2, zc, true);
-        box(T, height, depth, xR - T / 2, y0 + height / 2, zc, true);
+        for (const [x, sf, fin] of [
+          [xL + T / 2, sfL, finL],
+          [xR - T / 2, sfR, finR],
+        ]) {
+          if (withPlinth && fin === 'i') {
+            // Hidden inner side: notched at the bottom so it ends behind the plinth board
+            const pf = front - PLINTH_SET - T;
+            box(
+              T,
+              height - PLINTH,
+              sf - CZ_BACK,
+              x,
+              y0 + PLINTH + (height - PLINTH) / 2,
+              (sf + CZ_BACK) / 2,
+              true,
+              scene,
+              fin,
+            );
+            box(T, PLINTH, pf - CZ_BACK, x, y0 + PLINTH / 2, (pf + CZ_BACK) / 2, true, scene, fin);
+            // Same physical board as the piece above (a notch), so keep the cut list at one board
+            boards.pop();
+            boards.at(-1).dims = [T, height, sf - CZ_BACK];
+          } else {
+            box(T, height, sf - CZ_BACK, x, y0 + height / 2, (sf + CZ_BACK) / 2, true, scene, fin);
+          }
+        }
         box(innerW, T, pd, cx, y0 + height - T / 2, pz, false);
         box(innerW, T, pd, cx, bottomY + T / 2, pz, false);
         const backH = y0 + height - bottomY;
         box(innerW, backH, BACK_T, cx, bottomY + backH / 2, CZ_BACK + BACK_T / 2, true, scene, 'i');
-        if (withPlinth) box(innerW, PLINTH, T, cx, y0 + PLINTH / 2, front - PLINTH_SET - T / 2, false);
+        if (withPlinth) {
+          // The plinth runs over notched inner sides so neighbouring boxes show one continuous plinth
+          const pL = finL === 'i' ? xL : xL + T,
+            pR = finR === 'i' ? xR : xR - T;
+          box(pR - pL, PLINTH, T, (pL + pR) / 2, y0 + PLINTH / 2, front - PLINTH_SET - T / 2, false);
+        }
         const innerBottom = bottomY + T,
           innerTop = y0 + height - T;
         for (let i = 1; i < SECTIONS; i++) {
@@ -622,7 +674,17 @@
       // Sliding doors run on two tracks inset between the full-depth side panels, so the body behind them is shallower
       const TRACK_GAP = 0.6;
       const SLIDE_FRONT = D / 2 - 2 * DOOR_T - TRACK_GAP - 0.5;
-      const low = CAB.sliding ? carcass(0, LOW_H, true, -W / 2, W / 2, SLIDE_FRONT, D / 2) : carcass(0, LOW_H, true);
+      const LOW_FRONT = CAB.sliding ? SLIDE_FRONT : CZ_FRONT,
+        OUTER_SIDE_FRONT = CAB.sliding ? D / 2 : LOW_FRONT;
+      // twoBoxes: lower body built as two half-width boxes (fit through the door); inner sides stay behind the tracks
+      // and, never being visible from outside, are interior (off-white) board
+      const LOW_BOXES = CAB.twoBoxes
+        ? [
+            [-W / 2, 0, [OUTER_SIDE_FRONT, LOW_FRONT], ['e', 'i']],
+            [0, W / 2, [LOW_FRONT, OUTER_SIDE_FRONT], ['i', 'e']],
+          ]
+        : [[-W / 2, W / 2, OUTER_SIDE_FRONT, 'e']];
+      const low = LOW_BOXES.map(([xL, xR, sf, fin]) => carcass(0, LOW_H, true, xL, xR, LOW_FRONT, sf, fin))[0];
       const DR_GAP = 1,
         DR_FRONT_Z = CZ_FRONT - 4,
         DR_COUNT = 2,
@@ -690,10 +752,11 @@
       // Optional full-width shelf at the top of the lower body, leaving CAB.topShelf cm clear above it
       const topShelfYs = [];
       if (CAB.topShelf) {
-        const lowFront = CAB.sliding ? SLIDE_FRONT : CZ_FRONT;
-        const pd = lowFront - CZ_BACK - BACK_T - 2;
+        const pd = LOW_FRONT - CZ_BACK - BACK_T - 2;
         const y = low.innerTop - CAB.topShelf - T / 2;
-        box(W - 2 * T - 0.2, T, pd, 0, y, lowFront - 2 - pd / 2, false, scene, 'i');
+        for (const [xL, xR] of LOW_BOXES) {
+          box(xR - xL - 2 * T - 0.2, T, pd, (xL + xR) / 2, y, LOW_FRONT - 2 - pd / 2, false, scene, 'i');
+        }
         topShelfYs.push(y);
       }
       clearDims(secBounds(0).inR - 8, CZ_FRONT - 3, [...lowShelfYs, ...topShelfYs], low.innerBottom, low.innerTop);
@@ -763,7 +826,14 @@
         });
       }
 
-      if (CAB.rails) {
+      if (CAB.rails && CAB.twoBoxes) {
+        // One set of rails per box, between that box's own side panels
+        buildRails(
+          scene,
+          LOW_BOXES.map(([xL, xR]) => secBounds(0, xL, xR, 1)),
+          CAB.ovalRail,
+        );
+      } else if (CAB.rails) {
         buildRails(
           scene,
           Array.from({ length: SECTIONS }, (_, i) => secBounds(i)),
@@ -949,6 +1019,29 @@
         dim('ext', scene, [xo, yb, F], [xi, yb, F], [0, -6, 0], `box ${fmt(NOTCH.w)}`);
         dim('ext', scene, [xo, yb, F], [xo, H, F], [NOTCH.side * 8, 0, 0], `box ${fmt(NOTCH.h)}`);
       }
+
+      // ---------- Usable storage space ----------
+      const BACK_FACE = CZ_BACK + BACK_T;
+      // Inner width and depth of a compartment, drawn just above its floor
+      function widthDepthDims(s, y, front) {
+        dim('int', scene, [s.inL, y, front - 3], [s.inR, y, front - 3], [0, 0, 0], `inside W ${fmt(s.inW)}`);
+        dim(
+          'int',
+          scene,
+          [s.inL + 3, y, BACK_FACE],
+          [s.inL + 3, y, front],
+          [0, 0, 0],
+          `inside D ${fmt(front - BACK_FACE)}`,
+        );
+      }
+      const lowSecs = CAB.twoBoxes
+        ? LOW_BOXES.map(([xL, xR]) => secBounds(0, xL, xR, 1))
+        : Array.from({ length: SECTIONS }, (_, i) => secBounds(i));
+      const upSecs = Array.from({ length: SECTIONS }, (_, i) => secBounds(i, UP_XL, UP_XR));
+      // The study already labels shelf and drawer sizes; the wardrobes get their hanging space labelled
+      if (!FITTED) widthDepthDims(lowSecs[0], low.innerBottom + 3, LOW_FRONT);
+      widthDepthDims(upSecs[0], up.innerBottom + 3, CZ_FRONT);
+
       setDimsVisible('ext', false);
       setDimsVisible('int', false);
 
@@ -967,7 +1060,7 @@
         FITTED
           ? 'Drawers on the front, flush with the doors'
           : CAB.rails
-            ? `${CAB.rails.length > 1 ? 'Double hanging rail' : 'Hanging rail'}${CAB.ovalRail ? ' (heavy-duty oval)' : ''} with coat hangers${CAB.topShelf ? `, ${CAB.topShelf} cm shelf above` : ''}`
+            ? `${CAB.rails.length > 1 ? 'Double hanging rail' : 'Hanging rail'}${CAB.ovalRail ? ' (heavy-duty oval)' : ''} with coat hangers${CAB.twoBoxes ? ', built as two 61 cm boxes (3.6 cm double divider)' : ''}${CAB.topShelf ? `, ${CAB.topShelf} cm shelf above` : ''}`
             : 'Empty interior',
         'Stone grey exterior, corpus white interior',
         CAB.sliding
